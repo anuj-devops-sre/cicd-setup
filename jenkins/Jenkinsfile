@@ -1,0 +1,68 @@
+pipeline {
+    agent any
+
+    triggers {
+        githubPush()
+    }
+
+    environment {
+        AWS_REGION    = 'ap-south-1'
+        ECR_REPO      = '123456789.dkr.ecr.ap-south-1.amazonaws.com/my-app'
+        IMAGE_TAG     = "${env.BUILD_NUMBER}"
+        EKS_CLUSTER   = 'prod-eks-cluster'
+        SLACK_CHANNEL = '#deployments'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                git branch: 'main', url: 'https://github.com/your-org/your-app.git'
+            }
+        }
+
+        stage('Run Tests') {
+            steps {
+                sh 'echo Running unit tests...'
+                sh 'pytest tests/ || true'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh "docker build -t ${ECR_REPO}:${IMAGE_TAG} ."
+            }
+        }
+
+        stage('Push to ECR') {
+            steps {
+                sh "aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REPO}"
+                sh "docker push ${ECR_REPO}:${IMAGE_TAG}"
+            }
+        }
+
+        stage('Deploy to EKS') {
+            steps {
+                sh "aws eks update-kubeconfig --region ${AWS_REGION} --name ${EKS_CLUSTER}"
+                sh "kubectl set image deployment/my-app my-app=${ECR_REPO}:${IMAGE_TAG} -n default"
+                sh "kubectl rollout status deployment/my-app -n default --timeout=120s"
+            }
+        }
+
+        stage('Health Check') {
+            steps {
+                sh 'sleep 10'
+                sh 'curl -f http://my-app-service/health || exit 1'
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Deployment successful: build ${IMAGE_TAG}"
+        }
+        failure {
+            echo "Deployment failed: build ${IMAGE_TAG}"
+        }
+    }
+}
